@@ -24,13 +24,20 @@ mod tests {
                 "--dry-run",
                 "schedule",
                 "enable",
-                "--minute",
+                "--sched-minute",
                 "30",
-                "--hour",
+                "--sched-hour",
                 "14",
             ]
         } else {
-            vec!["schedule", "enable", "--minute", "30", "--hour", "14"]
+            vec![
+                "schedule",
+                "enable",
+                "--sched-minute",
+                "30",
+                "--sched-hour",
+                "14",
+            ]
         };
 
         let output = Command::new(&binary)
@@ -64,9 +71,15 @@ mod tests {
         }
 
         let args = if cfg!(target_os = "linux") && is_ci() {
-            vec!["--dry-run", "schedule", "enable", "--day-of-month", "15"]
+            vec![
+                "--dry-run",
+                "schedule",
+                "enable",
+                "--sched-day-of-month",
+                "15",
+            ]
         } else {
-            vec!["schedule", "enable", "--day-of-month", "15"]
+            vec!["schedule", "enable", "--sched-day-of-month", "15"]
         };
 
         let output = Command::new(&binary)
@@ -95,9 +108,9 @@ mod tests {
         }
 
         let args = if cfg!(target_os = "linux") && is_ci() {
-            vec!["--dry-run", "schedule", "enable", "--month", "12"]
+            vec!["--dry-run", "schedule", "enable", "--sched-month", "12"]
         } else {
-            vec!["schedule", "enable", "--month", "12"]
+            vec!["schedule", "enable", "--sched-month", "12"]
         };
 
         let output = Command::new(&binary)
@@ -126,9 +139,15 @@ mod tests {
         }
 
         let args = if cfg!(target_os = "linux") && is_ci() {
-            vec!["--dry-run", "schedule", "enable", "--day-of-week", "MWF"]
+            vec![
+                "--dry-run",
+                "schedule",
+                "enable",
+                "--sched-day-of-week",
+                "MWF",
+            ]
         } else {
-            vec!["schedule", "enable", "--day-of-week", "MWF"]
+            vec!["schedule", "enable", "--sched-day-of-week", "MWF"]
         };
 
         let output = Command::new(&binary)
@@ -161,30 +180,30 @@ mod tests {
                 "--dry-run",
                 "schedule",
                 "enable",
-                "--minute",
+                "--sched-minute",
                 "45",
-                "--hour",
+                "--sched-hour",
                 "16",
-                "--day-of-month",
+                "--sched-day-of-month",
                 "1",
-                "--month",
+                "--sched-month",
                 "1",
-                "--day-of-week",
+                "--sched-day-of-week",
                 "M",
             ]
         } else {
             vec![
                 "schedule",
                 "enable",
-                "--minute",
+                "--sched-minute",
                 "45",
-                "--hour",
+                "--sched-hour",
                 "16",
-                "--day-of-month",
+                "--sched-day-of-month",
                 "1",
-                "--month",
+                "--sched-month",
                 "1",
-                "--day-of-week",
+                "--sched-day-of-week",
                 "M",
             ]
         };
