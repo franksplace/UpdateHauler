@@ -144,16 +144,17 @@ mod tests {
             return;
         }
 
+        // Global help includes brew-specific scoped flags
         let output = Command::new(&binary)
-            .args(["brew", "--help"])
+            .arg("--help")
             .output()
             .expect("Failed to execute updatehauler");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
 
         assert!(output.status.success());
-        assert!(stdout.contains("brew"));
-        assert!(stdout.contains("Update, upgrade"));
+        assert!(stdout.contains("--brew-save"));
+        assert!(stdout.contains("--brew-update"));
     }
 
     #[test]
@@ -164,16 +165,17 @@ mod tests {
             return;
         }
 
+        // Global help includes cargo-specific scoped flags
         let output = Command::new(&binary)
-            .args(["cargo", "--help"])
+            .arg("--help")
             .output()
             .expect("Failed to execute updatehauler");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
 
         assert!(output.status.success());
-        assert!(stdout.contains("cargo"));
-        assert!(stdout.contains("Upgrade cargo"));
+        assert!(stdout.contains("--cargo-save"));
+        assert!(stdout.contains("--cargo-update"));
     }
 
     #[test]
@@ -224,8 +226,9 @@ mod tests {
             return;
         }
 
+        // An unknown plugin (without --help) should fail
         let output = Command::new(&binary)
-            .args(["invalid-plugin", "--help"])
+            .arg("invalid-plugin")
             .output()
             .expect("Failed to execute updatehauler");
 
@@ -249,17 +252,17 @@ mod tests {
             return;
         }
 
-        // Test brew subcommand help shows plugin-specific flags
+        // Global help includes plugin-specific flags
         let output = Command::new(&binary)
-            .args(["brew", "--help"])
+            .arg("--help")
             .output()
             .expect("Failed to execute updatehauler");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success());
-        assert!(stdout.contains("--save-file"));
-        assert!(stdout.contains("--sudo"));
-        assert!(stdout.contains("[ACTION]"));
+        assert!(stdout.contains("--brew-save-file"));
+        assert!(stdout.contains("--brew-sudo"));
+        assert!(stdout.contains("[PLUGIN|COMMAND]"));
     }
 
     #[test]
@@ -270,16 +273,16 @@ mod tests {
             return;
         }
 
+        // Global help includes schedule flags
         let output = Command::new(&binary)
-            .args(["schedule", "--help"])
+            .arg("--help")
             .output()
             .expect("Failed to execute updatehauler");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success());
-        assert!(stdout.contains("enable"));
-        assert!(stdout.contains("disable"));
-        assert!(stdout.contains("check"));
+        assert!(stdout.contains("--sched-hour"));
+        assert!(stdout.contains("--sched-minute"));
     }
 
     #[test]
@@ -290,15 +293,16 @@ mod tests {
             return;
         }
 
+        // Global help includes config commands in examples
         let output = Command::new(&binary)
-            .args(["config", "--help"])
+            .arg("--help")
             .output()
             .expect("Failed to execute updatehauler");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success());
-        assert!(stdout.contains("init"));
-        assert!(stdout.contains("compare"));
-        assert!(stdout.contains("merge"));
+        assert!(stdout.contains("config init"));
+        assert!(stdout.contains("config compare"));
+        assert!(stdout.contains("config merge"));
     }
 }

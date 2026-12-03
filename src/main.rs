@@ -2,7 +2,8 @@ use anyhow::{Context, Result};
 use std::env;
 use std::sync::OnceLock;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -31,20 +32,33 @@ fn build_help_text() -> String {
     r#"
  EXAMPLES:
    updatehauler                                            # Run all default actions
-   updatehauler brew save                                  # Update and save brew packages
-   updatehauler brew save --sudo --save-file ./Brewfile    # Brew with options
-   updatehauler cargo save                                 # Update and save cargo packages
-   updatehauler npm save                                   # Update and save npm packages
+   updatehauler brew                                       # Update brew
+   updatehauler brew --brew-save                           # Save brew packages
+   updatehauler brew --brew-save --brew-sudo               # Save brew with sudo
+   updatehauler brew --brew-save --brew-save-file ./Brewfile # Brew save to file
+   updatehauler cargo --cargo-save                         # Save cargo packages
+   updatehauler npm --npm-save                             # Save npm packages
+   updatehauler --save brew cargo                          # Save brew and cargo
+   updatehauler --save                                     # Save all plugins that support save
+   updatehauler --save brew cargo --brew-no-save           # Save cargo only (skip brew)
    updatehauler run --cmd "echo hello"                     # Run arbitrary command
    updatehauler schedule enable                            # Enable daily updates at 2 AM
-   updatehauler schedule enable --hour 3 --minute 30       # Enable at custom time
+   updatehauler schedule enable --sched-hour 3 --sched-minute 30 # Enable at custom time
+   updatehauler schedule disable                           # Disable scheduled updates
+   updatehauler schedule check                             # Check scheduling status
    updatehauler config init                                # Generate config file
    updatehauler config compare                             # Compare config with defaults
    updatehauler config merge                               # Interactive merge config
-   updatehauler --debug brew save                          # Run with debug output
-   updatehauler --dry-run brew save                        # Preview changes
+   updatehauler --debug brew --brew-save                   # Run with debug output
+   updatehauler --dry-run os brew cargo                    # Dry-run update for multiple plugins
+   updatehauler --dry-run brew --brew-save                 # Dry-run save for brew
    updatehauler --list-plugins                             # List all plugins and status
    updatehauler install-completions bash zsh               # Install shell completions
+
+FLAGS:
+   Any --<plugin>-<action> flag can be negated with --<plugin>-no-<action>
+   (e.g., --brew-no-save, --cargo-no-update, --npm-no-restore).
+   Negated flags are hidden from --help but still accepted.
 "#
     .to_string()
 }
@@ -307,6 +321,51 @@ _{app_name}() {{
         '--only+[Run only the specified plugin]:PLUGIN:(brew cargo deno docker flatpak gem npm nvim os pip rustup snap uv vscode yarn)' \
         '*--enable-plugin+[Enable a specific plugin]:PLUGIN:(brew cargo deno docker flatpak gem npm nvim os pip rustup snap uv vscode yarn)' \
         '*--disable-plugin+[Disable a specific plugin]:PLUGIN:(brew cargo deno docker flatpak gem npm nvim os pip rustup snap uv vscode yarn)' \
+        '--save[Run save action for all active plugins]' \
+        '--update[Run update action for all active plugins]' \
+        '--restore[Run restore action for all active plugins]' \
+        '--list[Run list action for all active plugins]' \
+        '--outdated[Run outdated action for all active plugins]' \
+        '--brew-update[Enable update for brew]' \
+        '--brew-save[Enable save for brew]' \
+        '--brew-restore[Enable restore for brew]' \
+        '--brew-list[Enable list for brew]' \
+        '--brew-outdated[Enable outdated for brew]' \
+        '--brew-save-file+[Brew save file location]:FILE:_files' \
+        '--brew-sudo[Use sudo for brew upgrade commands]' \
+        '--brew-info+[Show information about a brew formula or cask]:FORMULA:' \
+        '--brew-search+[Search for brew formulas and casks]:QUERY:' \
+        '--cargo-update[Enable update for cargo]' \
+        '--cargo-save[Enable save for cargo]' \
+        '--cargo-restore[Enable restore for cargo]' \
+        '--cargo-list[Enable list for cargo]' \
+        '--cargo-outdated[Enable outdated for cargo]' \
+        '--cargo-save-file+[Cargo save file location]:FILE:_files' \
+        '--npm-update[Enable update for npm]' \
+        '--npm-save[Enable save for npm]' \
+        '--npm-restore[Enable restore for npm]' \
+        '--npm-save-file+[NPM save file location]:FILE:_files' \
+        '--pip-update[Enable update for pip]' \
+        '--pip-save[Enable save for pip]' \
+        '--pip-restore[Enable restore for pip]' \
+        '--pip-save-file+[Pip save file location]:FILE:_files' \
+        '--uv-update[Enable update for uv]' \
+        '--uv-save[Enable save for uv]' \
+        '--uv-restore[Enable restore for uv]' \
+        '--uv-list[Enable list for uv]' \
+        '--uv-save-file+[UV save file location]:FILE:_files' \
+        '--nvim-update[Enable update for nvim]' \
+        '--nvim-save[Enable save for nvim]' \
+        '--nvim-restore[Enable restore for nvim]' \
+        '--nvim-list[Enable list for nvim]' \
+        '--nvim-clean[Enable clean for nvim]' \
+        '--nvim-health[Enable health for nvim]' \
+        '--sched-hour+[Schedule hour (0-23)]:HOUR:_numbers' \
+        '--sched-minute+[Schedule minute (0-59)]:MIN:_numbers' \
+        '--sched-day-of-month+[Schedule day of month]:DAY:_numbers' \
+        '--sched-month+[Schedule month]:MONTH:_numbers' \
+        '--sched-day-of-week+[Schedule day of week]:DAY:_numbers' \
+        '*--cmd+[Command to run with the run action]:CMD:_cmdstring' \
         '(-h --help)'{{-h,--help}}'[Print help]' \
         '(-V --version)'{{-V,--version}}'[Print version]' \
         '*:: :->args'
@@ -318,56 +377,9 @@ _{app_name}() {{
     fi
 
     if (( CURRENT > 1 )); then
-        local prev_cmd=$words[2]
-        case $prev_cmd in
-            brew) _describe -t actions 'action' brew_actions ;;
-            cargo) _describe -t actions 'action' cargo_actions ;;
-            npm) _describe -t actions 'action' npm_actions ;;
-            pip) _describe -t actions 'action' pip_actions ;;
-            uv) _describe -t actions 'action' uv_actions ;;
-            nvim) _describe -t actions 'action' nvim_actions ;;
-            gem) _describe -t actions 'action' gem_actions ;;
-            go) _describe -t actions 'action' go_actions ;;
-            yarn) _describe -t actions 'action' yarn_actions ;;
-            deno|docker|flatpak|os|rustup|snap|vscode)
-                _describe -t actions 'action' simple_actions ;;
-            schedule) _describe -t actions 'action' schedule_actions ;;
-            config) _describe -t actions 'action' config_actions ;;
-            install-completions) _describe -t shells 'shell' shell_types ;;
-        esac
-    fi
-
-    # Plugin-specific flags
-    if (( CURRENT > 2 )); then
-        local plugin=$words[2]
-        local action=$words[3]
-        case $plugin in
-            brew)
-                _arguments \
-                    '--save-file+[Brew save file location]:FILE:_files' \
-                    '--sudo[Use sudo for brew upgrade commands]' \
-                    '--info[Show information about a brew formula]' \
-                    '--search[Search for brew formulas]:query:'
-                ;;
-            cargo)
-                _arguments '--save-file+[Cargo save file location]:FILE:_files' ;;
-            npm)
-                _arguments '--save-file+[NPM save file location]:FILE:_files' ;;
-            pip)
-                _arguments '--save-file+[Pip save file location]:FILE:_files' ;;
-            uv)
-                _arguments '--save-file+[UV save file location]:FILE:_files' ;;
-            run)
-                _arguments '*--cmd+[Command to run]:CMD:_cmdstring' ;;
-            schedule)
-                _arguments \
-                    '--hour+[Schedule hour (0-23)]:HOUR:_numbers' \
-                    '--minute+[Schedule minute (0-59)]:MIN:_numbers' \
-                    '--day-of-month+[Schedule day of month]:DAY:_numbers' \
-                    '--month+[Schedule month]:MONTH:_numbers' \
-                    '--day-of-week+[Schedule day of week]:DAY:_numbers'
-                ;;
-        esac
+        # All flags are global; let _arguments handle them.
+        # Positional selectors (plugins/commands) are handled by :->args below.
+        :
     fi
 }}
 
@@ -571,219 +583,366 @@ struct Args {
     #[arg(long, help = "Send desktop notification when updates complete")]
     notify: bool,
 
-    // -- Subcommand --
-    #[command(subcommand)]
-    command: Option<Commands>,
+    // -- Global action flags (apply to every active plugin) --
+    #[arg(long, help = "Run save action for all active plugins")]
+    save: bool,
+
+    #[arg(long, help = "Run update action for all active plugins")]
+    update: bool,
+
+    #[arg(long, help = "Run restore action for all active plugins")]
+    restore: bool,
+
+    #[arg(long, help = "Run list action for all active plugins")]
+    list: bool,
+
+    #[arg(long, help = "Run outdated action for all active plugins")]
+    outdated: bool,
+
+    // -- Per-plugin scoped action flags --
+    // Each plugin gets --<plugin>-<action> to enable an action, and
+    // --<plugin>-no-<action> to disable it (hidden from --help, see examples below).
+    // brew
+    #[arg(long, help = "Enable update for brew")]
+    brew_update: bool,
+    #[arg(long, hide = true)]
+    brew_no_update: bool,
+    #[arg(long, help = "Enable save for brew")]
+    brew_save: bool,
+    #[arg(long, hide = true)]
+    brew_no_save: bool,
+    #[arg(long, help = "Enable restore for brew")]
+    brew_restore: bool,
+    #[arg(long, hide = true)]
+    brew_no_restore: bool,
+    #[arg(long, help = "Enable list for brew")]
+    brew_list: bool,
+    #[arg(long, hide = true)]
+    brew_no_list: bool,
+    #[arg(long, help = "Enable outdated for brew")]
+    brew_outdated: bool,
+    #[arg(long, hide = true)]
+    brew_no_outdated: bool,
+    #[arg(long, help = "Enable upgrade-pinned for brew")]
+    brew_upgrade_pinned: bool,
+    #[arg(long, hide = true)]
+    brew_no_upgrade_pinned: bool,
+    #[arg(
+        long,
+        value_name = "FORMULA",
+        help = "Show information about a brew formula or cask"
+    )]
+    brew_info: Option<String>,
+    #[arg(
+        long,
+        value_name = "QUERY",
+        help = "Search for brew formulas and casks"
+    )]
+    brew_search: Option<String>,
+
+    // cargo
+    #[arg(long, help = "Enable update for cargo")]
+    cargo_update: bool,
+    #[arg(long, hide = true)]
+    cargo_no_update: bool,
+    #[arg(long, help = "Enable save for cargo")]
+    cargo_save: bool,
+    #[arg(long, hide = true)]
+    cargo_no_save: bool,
+    #[arg(long, help = "Enable restore for cargo")]
+    cargo_restore: bool,
+    #[arg(long, hide = true)]
+    cargo_no_restore: bool,
+    #[arg(long, help = "Enable list for cargo")]
+    cargo_list: bool,
+    #[arg(long, hide = true)]
+    cargo_no_list: bool,
+    #[arg(long, help = "Enable outdated for cargo")]
+    cargo_outdated: bool,
+    #[arg(long, hide = true)]
+    cargo_no_outdated: bool,
+
+    // deno
+    #[arg(long, help = "Enable update for deno")]
+    deno_update: bool,
+    #[arg(long, hide = true)]
+    deno_no_update: bool,
+
+    // docker
+    #[arg(long, help = "Enable update for docker")]
+    docker_update: bool,
+    #[arg(long, hide = true)]
+    docker_no_update: bool,
+
+    // flatpak
+    #[arg(long, help = "Enable update for flatpak")]
+    flatpak_update: bool,
+    #[arg(long, hide = true)]
+    flatpak_no_update: bool,
+
+    // gem
+    #[arg(long, help = "Enable update for gem")]
+    gem_update: bool,
+    #[arg(long, hide = true)]
+    gem_no_update: bool,
+    #[arg(long, help = "Enable save for gem")]
+    gem_save: bool,
+    #[arg(long, hide = true)]
+    gem_no_save: bool,
+    #[arg(long, help = "Enable restore for gem")]
+    gem_restore: bool,
+    #[arg(long, hide = true)]
+    gem_no_restore: bool,
+
+    // go
+    #[arg(long, help = "Enable update for go")]
+    go_update: bool,
+    #[arg(long, hide = true)]
+    go_no_update: bool,
+    #[arg(long, help = "Enable save for go")]
+    go_save: bool,
+    #[arg(long, hide = true)]
+    go_no_save: bool,
+    #[arg(long, help = "Enable restore for go")]
+    go_restore: bool,
+    #[arg(long, hide = true)]
+    go_no_restore: bool,
+
+    // npm
+    #[arg(long, help = "Enable update for npm")]
+    npm_update: bool,
+    #[arg(long, hide = true)]
+    npm_no_update: bool,
+    #[arg(long, help = "Enable save for npm")]
+    npm_save: bool,
+    #[arg(long, hide = true)]
+    npm_no_save: bool,
+    #[arg(long, help = "Enable restore for npm")]
+    npm_restore: bool,
+    #[arg(long, hide = true)]
+    npm_no_restore: bool,
+
+    // nvim
+    #[arg(long, help = "Enable update for nvim")]
+    nvim_update: bool,
+    #[arg(long, hide = true)]
+    nvim_no_update: bool,
+    #[arg(long, help = "Enable save for nvim")]
+    nvim_save: bool,
+    #[arg(long, hide = true)]
+    nvim_no_save: bool,
+    #[arg(long, help = "Enable restore for nvim")]
+    nvim_restore: bool,
+    #[arg(long, hide = true)]
+    nvim_no_restore: bool,
+    #[arg(long, help = "Enable list for nvim")]
+    nvim_list: bool,
+    #[arg(long, hide = true)]
+    nvim_no_list: bool,
+    #[arg(long, help = "Enable clean for nvim")]
+    nvim_clean: bool,
+    #[arg(long, hide = true)]
+    nvim_no_clean: bool,
+    #[arg(long, help = "Enable health for nvim")]
+    nvim_health: bool,
+    #[arg(long, hide = true)]
+    nvim_no_health: bool,
+
+    // os
+    #[arg(long, help = "Enable update for os")]
+    os_update: bool,
+    #[arg(long, hide = true)]
+    os_no_update: bool,
+
+    // pip
+    #[arg(long, help = "Enable update for pip")]
+    pip_update: bool,
+    #[arg(long, hide = true)]
+    pip_no_update: bool,
+    #[arg(long, help = "Enable save for pip")]
+    pip_save: bool,
+    #[arg(long, hide = true)]
+    pip_no_save: bool,
+    #[arg(long, help = "Enable restore for pip")]
+    pip_restore: bool,
+    #[arg(long, hide = true)]
+    pip_no_restore: bool,
+
+    // rustup
+    #[arg(long, help = "Enable update for rustup")]
+    rustup_update: bool,
+    #[arg(long, hide = true)]
+    rustup_no_update: bool,
+
+    // snap
+    #[arg(long, help = "Enable update for snap")]
+    snap_update: bool,
+    #[arg(long, hide = true)]
+    snap_no_update: bool,
+
+    // uv
+    #[arg(long, help = "Enable update for uv")]
+    uv_update: bool,
+    #[arg(long, hide = true)]
+    uv_no_update: bool,
+    #[arg(long, help = "Enable save for uv")]
+    uv_save: bool,
+    #[arg(long, hide = true)]
+    uv_no_save: bool,
+    #[arg(long, help = "Enable restore for uv")]
+    uv_restore: bool,
+    #[arg(long, hide = true)]
+    uv_no_restore: bool,
+    #[arg(long, help = "Enable list for uv")]
+    uv_list: bool,
+    #[arg(long, hide = true)]
+    uv_no_list: bool,
+    #[arg(long, help = "Enable uvx for uv")]
+    uvx: bool,
+    #[arg(long, hide = true)]
+    uv_no_uvx: bool,
+
+    // vscode
+    #[arg(long, help = "Enable update for vscode")]
+    vscode_update: bool,
+    #[arg(long, hide = true)]
+    vscode_no_update: bool,
+
+    // yarn
+    #[arg(long, help = "Enable update for yarn")]
+    yarn_update: bool,
+    #[arg(long, hide = true)]
+    yarn_no_update: bool,
+    #[arg(long, help = "Enable save for yarn")]
+    yarn_save: bool,
+    #[arg(long, hide = true)]
+    yarn_no_save: bool,
+    #[arg(long, help = "Enable restore for yarn")]
+    yarn_restore: bool,
+    #[arg(long, hide = true)]
+    yarn_no_restore: bool,
+
+    // ruby
+    #[arg(long, help = "Enable update for ruby")]
+    ruby_update: bool,
+    #[arg(long, hide = true)]
+    ruby_no_update: bool,
+    #[arg(long, help = "Enable save for ruby")]
+    ruby_save: bool,
+    #[arg(long, hide = true)]
+    ruby_no_save: bool,
+    #[arg(long, help = "Enable restore for ruby")]
+    ruby_restore: bool,
+    #[arg(long, hide = true)]
+    ruby_no_restore: bool,
+
+    // -- Per-plugin option flags --
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Brew save file location (default: ~/.config/brew/{os}-Brewfile)"
+    )]
+    brew_save_file: Option<String>,
+
+    #[arg(long, help = "Use sudo for brew upgrade commands")]
+    brew_sudo: bool,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Cargo save file location (default: ~/.config/cargo/{os}-{arch}-cargo-backup.json)"
+    )]
+    cargo_save_file: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "NPM save file location (default: ~/.config/npm/{os}-npm-packages.json)"
+    )]
+    npm_save_file: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Pip save file location (default: ~/.config/pip/{os}-pip-requirements.txt)"
+    )]
+    pip_save_file: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "UV save file location (default: ~/.config/uv/{os}-uv-tools.json)"
+    )]
+    uv_save_file: Option<String>,
+
+    #[arg(long, value_name = "MIN", help = "Schedule minute (default: 0)")]
+    sched_minute: Option<String>,
+
+    #[arg(long, value_name = "HOUR", help = "Schedule hour (default: 2)")]
+    sched_hour: Option<String>,
+
+    #[arg(long, value_name = "DAY", help = "Schedule day of month (default: *)")]
+    sched_day_of_month: Option<String>,
+
+    #[arg(long, value_name = "MONTH", help = "Schedule month (default: *)")]
+    sched_month: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DAY_OF_WEEK",
+        help = "Schedule day of week (default: *)"
+    )]
+    sched_day_of_week: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "CMD",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        help = "Command to run with the run action"
+    )]
+    cmd: Option<Vec<String>>,
+
+    // -- Positional selectors --
+    #[arg(
+        value_name = "PLUGIN|COMMAND",
+        help = "Plugin or command to activate (os, brew, cargo, npm, pip, uv, nvim, ...)"
+    )]
+    actions: Vec<String>,
 }
 
-#[derive(Subcommand, Debug)]
-enum Commands {
-    // -- Plugin subcommands --
-    #[command(about = "Update, upgrade, and clean brew formulas and casks")]
-    Brew {
-        /// Action to perform
-        action: Option<String>,
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
-        /// Brew save file location
-        #[arg(long, value_name = "FILE")]
-        save_file: Option<String>,
-
-        /// Use sudo for brew upgrade commands
-        #[arg(long)]
-        sudo: bool,
-
-        /// Show information about a brew formula or cask
-        #[arg(long, value_name = "FORMULA")]
-        info: Option<String>,
-
-        /// Search for brew formulas and casks
-        #[arg(long, value_name = "QUERY")]
-        search: Option<String>,
-    },
-
-    #[command(about = "Upgrade cargo installed packages")]
-    Cargo {
-        /// Action to perform
-        action: Option<String>,
-
-        /// Cargo save file location
-        #[arg(long, value_name = "FILE")]
-        save_file: Option<String>,
-    },
-
-    #[command(about = "Upgrade the Deno runtime")]
-    Deno {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Clean up unused Docker data")]
-    Docker {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update Flatpak applications")]
-    Flatpak {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update Ruby gems")]
-    Gem {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update Go modules and tools")]
-    Go {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update globally installed npm packages")]
-    Npm {
-        /// Action to perform
-        action: Option<String>,
-
-        /// NPM save file location
-        #[arg(long, value_name = "FILE")]
-        save_file: Option<String>,
-    },
-
-    #[command(about = "Update Neovim plugins")]
-    Nvim {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update OS and app-based packages")]
-    Os {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update pip packages")]
-    Pip {
-        /// Action to perform
-        action: Option<String>,
-
-        /// Pip save file location
-        #[arg(long, value_name = "FILE")]
-        save_file: Option<String>,
-    },
-
-    #[command(about = "Run an arbitrary command")]
-    Run {
-        /// Command to run
-        #[arg(long, value_name = "CMD", num_args = 1.., allow_hyphen_values = true)]
-        cmd: Vec<String>,
-    },
-
-    #[command(about = "Update Rust toolchains via rustup")]
-    Rustup {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update Snap packages")]
-    Snap {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update uv itself and upgrade all installed tools")]
-    Uv {
-        /// Action to perform
-        action: Option<String>,
-
-        /// UV save file location
-        #[arg(long, value_name = "FILE")]
-        save_file: Option<String>,
-    },
-
-    #[command(about = "Update VSCode/Cursor extensions")]
-    Vscode {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    #[command(about = "Update globally installed Yarn/PNPM packages")]
-    Yarn {
-        /// Action to perform
-        action: Option<String>,
-    },
-
-    // -- Non-plugin subcommands --
-    #[command(about = "Manage scheduled updates")]
-    Schedule {
-        #[command(subcommand)]
-        action: ScheduleAction,
-    },
-
-    #[command(about = "Manage configuration files")]
-    Config {
-        #[command(subcommand)]
-        action: ConfigAction,
-    },
-
-    #[command(about = "Install updatehauler to system")]
-    Install,
-
-    #[command(about = "Update installed updatehauler binary")]
-    Update,
-
-    #[command(about = "Remove updatehauler from system")]
-    Remove,
-
-    #[command(about = "Install shell completions")]
-    InstallCompletions {
-        /// Shell types to install completions for
-        shells: Vec<String>,
-    },
-
-    #[command(about = "Trim logfile to maximum lines")]
-    TrimLogfile,
-}
-
-#[derive(Subcommand, Debug)]
-enum ScheduleAction {
-    #[command(about = "Enable scheduled updates")]
-    Enable {
-        /// Schedule hour (0-23, default: 2)
-        #[arg(long, value_name = "HOUR")]
-        hour: Option<String>,
-
-        /// Schedule minute (0-59, default: 0)
-        #[arg(long, value_name = "MIN")]
-        minute: Option<String>,
-
-        /// Schedule day of month (1-31 or *, default: *)
-        #[arg(long, value_name = "DAY")]
-        day_of_month: Option<String>,
-
-        /// Schedule month (1-12 or *, default: *)
-        #[arg(long, value_name = "MONTH")]
-        month: Option<String>,
-
-        /// Schedule day of week (0-7 or *, default: *)
-        #[arg(long, value_name = "DAY_OF_WEEK")]
-        day_of_week: Option<String>,
-    },
-    #[command(about = "Disable scheduled updates")]
-    Disable,
-    #[command(about = "Check current scheduling status")]
-    Check,
-}
-
-#[derive(Subcommand, Debug)]
-enum ConfigAction {
-    #[command(about = "Generate default config file")]
-    Init,
-    #[command(about = "Compare default config with local config")]
-    Compare,
-    #[command(about = "Interactive merge from defaults into local config")]
-    Merge,
+fn plugin_supports_action(plugin: &str, action: &str) -> bool {
+    match plugin {
+        "os" => action == "update",
+        "brew" => matches!(
+            action,
+            "update" | "save" | "restore" | "list" | "outdated" | "upgrade-pinned"
+        ),
+        "cargo" => matches!(action, "update" | "save" | "restore" | "list" | "outdated"),
+        "deno" => action == "update",
+        "docker" => action == "update",
+        "flatpak" => action == "update",
+        "gem" => matches!(action, "update" | "save" | "restore"),
+        "go" => matches!(action, "update" | "save" | "restore"),
+        "nvim" => matches!(
+            action,
+            "update" | "save" | "restore" | "list" | "clean" | "health"
+        ),
+        "npm" => matches!(action, "update" | "save" | "restore"),
+        "pip" => matches!(action, "update" | "save" | "restore"),
+        "run" => action == "update",
+        "rustup" => action == "update",
+        "snap" => action == "update",
+        "uv" => matches!(action, "update" | "save" | "restore" | "list"),
+        "vscode" => action == "update",
+        "yarn" => matches!(action, "update" | "save" | "restore"),
+        "ruby" => matches!(action, "update" | "save" | "restore"),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -871,235 +1030,626 @@ fn main() -> Result<ExitCode> {
 
     let plugin_registry = create_plugin_registry();
 
-    // -- Handle subcommands --
+    // -- Handle positionals and scoped flags --
     let mut actions: Vec<String> = Vec::new();
 
-    match args.command {
-        // No subcommand: populate default actions from config
-        None => {
-            // Handle --list-plugins
-            if args.list_plugins {
-                print_plugin_list(&config, &insights, &rt, &plugin_registry);
+    // Apply per-plugin option flags to config
+    if let Some(f) = &args.brew_save_file {
+        let p = PathBuf::from(f);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            anyhow::bail!("--brew-save-file path contains '..' traversal: {}", f);
+        }
+        config.brew_file = p;
+    }
+    config.brew_sudo = args.brew_sudo;
+
+    if let Some(f) = &args.cargo_save_file {
+        let p = PathBuf::from(f);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            anyhow::bail!("--cargo-save-file path contains '..' traversal: {}", f);
+        }
+        config.cargo_file = p;
+    }
+
+    if let Some(f) = &args.npm_save_file {
+        let p = PathBuf::from(f);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            anyhow::bail!("--npm-save-file path contains '..' traversal: {}", f);
+        }
+        config.npm_file = p;
+    }
+
+    if let Some(f) = &args.pip_save_file {
+        let p = PathBuf::from(f);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            anyhow::bail!("--pip-save-file path contains '..' traversal: {}", f);
+        }
+        config.pip_file = p;
+    }
+
+    if let Some(f) = &args.uv_save_file {
+        let p = PathBuf::from(f);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            anyhow::bail!("--uv-save-file path contains '..' traversal: {}", f);
+        }
+        config.uv_file = p;
+    }
+
+    // Schedule config from global flags
+    if let Some(v) = &args.sched_hour {
+        validate_schedule_value(v, "--sched-hour")?;
+        config.sched_hour = v.clone();
+    }
+    if let Some(v) = &args.sched_minute {
+        validate_schedule_value(v, "--sched-minute")?;
+        config.sched_minute = v.clone();
+    }
+    if let Some(v) = &args.sched_day_of_month {
+        validate_schedule_value(v, "--sched-day-of-month")?;
+        config.sched_day_of_month = v.clone();
+    }
+    if let Some(v) = &args.sched_month {
+        validate_schedule_value(v, "--sched-month")?;
+        config.sched_month = v.clone();
+    }
+    if let Some(v) = &args.sched_day_of_week {
+        validate_schedule_value(v, "--sched-day-of-week")?;
+        config.sched_day_of_week = v.clone();
+    }
+
+    // Handle --cmd (run action)
+    if let Some(cmd) = &args.cmd {
+        if cmd.is_empty() {
+            anyhow::bail!("run requires --cmd argument");
+        }
+        let joined = cmd.join(" ");
+        if joined.len() > 4096 {
+            anyhow::bail!("--cmd argument too long (max 4096 bytes)");
+        }
+        if cmd.iter().any(|c| c.contains('\0')) {
+            anyhow::bail!("--cmd argument contains null bytes");
+        }
+        config.cmd_args = cmd.clone();
+        actions.push("run".to_string());
+    }
+
+    // Parse positionals into active plugins and special commands
+    let known_plugins: HashSet<&str> = HashSet::from([
+        "os", "brew", "cargo", "deno", "docker", "flatpak", "gem", "go", "nvim", "npm", "pip",
+        "run", "rustup", "snap", "uv", "vscode", "yarn", "ruby",
+    ]);
+    let mut active_plugins: HashSet<String> = HashSet::new();
+    let mut special_commands: Vec<String> = Vec::new();
+
+    for pos in &args.actions {
+        match pos.as_str() {
+            "schedule"
+            | "config"
+            | "install"
+            | "update"
+            | "remove"
+            | "install-completions"
+            | "trim-logfile" => {
+                special_commands.push(pos.clone());
+            }
+            "enable" | "disable" | "check" | "init" | "compare" | "merge" => {
+                special_commands.push(pos.clone());
+            }
+            _ if known_plugins.contains(pos.as_str()) => {
+                active_plugins.insert(pos.to_string());
+            }
+            _ => {
+                anyhow::bail!("Unknown plugin or command: {}", pos);
+            }
+        }
+    }
+
+    // -- Handle special commands (early return) --
+    for cmd in &special_commands {
+        match cmd.as_str() {
+            "install" => {
+                let installer = SelfInstaller::new(&config, &insights);
+                installer.install()?;
                 return Ok(ExitCode::SUCCESS);
             }
-
-            // Handle --enable-plugin / --disable-plugin
-            apply_plugin_overrides(&args, &plugin_registry, &mut config)?;
-
-            // Handle --only
-            if let Some(ref only_plugin) = args.only {
-                if plugin_registry.get_plugin(only_plugin).is_some() {
-                    config.only_plugin = Some(only_plugin.clone());
+            "update" => {
+                let installer = SelfInstaller::new(&config, &insights);
+                installer.update()?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            "remove" => {
+                let installer = SelfInstaller::new(&config, &insights);
+                installer.remove()?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            "install-completions" => {
+                let shells: Vec<&str> = args
+                    .actions
+                    .iter()
+                    .skip_while(|a| a.as_str() != "install-completions")
+                    .skip(1)
+                    .map(|s| s.as_str())
+                    .collect();
+                if shells.is_empty() {
+                    install_completions(&config, &["bash", "zsh"])?;
                 } else {
-                    anyhow::bail!(
-                        "Unknown plugin: {} (valid: {})",
-                        only_plugin,
-                        plugin_registry
-                            .get_all_metadata()
-                            .iter()
-                            .map(|m| m.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
+                    install_completions(&config, &shells)?;
                 }
+                return Ok(ExitCode::SUCCESS);
             }
-
-            // Populate default actions from config (same as original)
-            if let Some(ref only_plugin) = config.only_plugin {
-                actions.push(only_plugin.clone());
-            } else {
-                populate_default_actions(&config, &insights, &mut actions);
+            "trim-logfile" => {
+                trim_logfile(&config, &mut logger)?;
+                return Ok(ExitCode::SUCCESS);
             }
-        }
-
-        // Plugin subcommands
-        Some(Commands::Brew {
-            action,
-            save_file,
-            sudo,
-            info,
-            search,
-        }) => {
-            config.brew_sudo = sudo;
-            apply_save_file(&save_file, &mut config.brew_file)?;
-            if let Some(query) = search {
-                actions.push(format!("brew-search:{}", query));
-            } else if let Some(formula) = info {
-                actions.push(format!("brew-info:{}", formula));
-            } else {
-                let act = action.as_deref().unwrap_or("update");
-                actions.push(map_plugin_action("brew", act)?);
+            "init" => {
+                Config::config_init(config_path.as_ref())?;
+                return Ok(ExitCode::SUCCESS);
             }
-        }
-        Some(Commands::Cargo { action, save_file }) => {
-            apply_save_file(&save_file, &mut config.cargo_file)?;
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("cargo", act)?);
-        }
-        Some(Commands::Deno { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("deno", act)?);
-        }
-        Some(Commands::Docker { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("docker", act)?);
-        }
-        Some(Commands::Flatpak { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("flatpak", act)?);
-        }
-        Some(Commands::Gem { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("gem", act)?);
-        }
-        Some(Commands::Go { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("go", act)?);
-        }
-        Some(Commands::Npm { action, save_file }) => {
-            apply_save_file(&save_file, &mut config.npm_file)?;
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("npm", act)?);
-        }
-        Some(Commands::Nvim { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("nvim", act)?);
-        }
-        Some(Commands::Os { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("os", act)?);
-        }
-        Some(Commands::Pip { action, save_file }) => {
-            apply_save_file(&save_file, &mut config.pip_file)?;
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("pip", act)?);
-        }
-        Some(Commands::Run { cmd }) => {
-            if cmd.is_empty() {
-                anyhow::bail!("run requires --cmd argument");
+            "compare" => {
+                Config::config_compare(config_path.as_ref())?;
+                return Ok(ExitCode::SUCCESS);
             }
-            let joined = cmd.join(" ");
-            if joined.len() > 4096 {
-                anyhow::bail!("--cmd argument too long (max 4096 bytes)");
+            "merge" => {
+                Config::config_merge(config_path.as_ref())?;
+                return Ok(ExitCode::SUCCESS);
             }
-            if cmd.iter().any(|c| c.contains('\0')) {
-                anyhow::bail!("--cmd argument contains null bytes");
-            }
-            config.cmd_args = cmd;
-            actions.push("run".to_string());
-        }
-        Some(Commands::Rustup { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("rustup", act)?);
-        }
-        Some(Commands::Snap { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("snap", act)?);
-        }
-        Some(Commands::Uv { action, save_file }) => {
-            apply_save_file(&save_file, &mut config.uv_file)?;
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("uv", act)?);
-        }
-        Some(Commands::Vscode { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("vscode", act)?);
-        }
-        Some(Commands::Yarn { action }) => {
-            let act = action.as_deref().unwrap_or("update");
-            actions.push(map_plugin_action("yarn", act)?);
-        }
-
-        // Schedule subcommand
-        Some(Commands::Schedule { action }) => {
-            match action {
-                ScheduleAction::Enable {
-                    hour,
-                    minute,
-                    day_of_month,
-                    month,
-                    day_of_week,
-                } => {
-                    if let Some(v) = hour {
-                        validate_schedule_value(&v, "--hour")?;
-                        config.sched_hour = v;
+            "schedule" => {
+                let qualifier = special_commands
+                    .iter()
+                    .find(|s| matches!(s.as_str(), "enable" | "disable" | "check"));
+                let mut scheduler = Scheduler::new(&config, &insights, &mut logger);
+                match qualifier.map(|s| s.as_str()) {
+                    Some("enable") => scheduler.enable()?,
+                    Some("disable") => scheduler.disable()?,
+                    Some("check") => scheduler.check()?,
+                    None => {
+                        anyhow::bail!("schedule requires qualifier: enable, disable, or check");
                     }
-                    if let Some(v) = minute {
-                        validate_schedule_value(&v, "--minute")?;
-                        config.sched_minute = v;
-                    }
-                    if let Some(v) = day_of_month {
-                        validate_schedule_value(&v, "--day-of-month")?;
-                        config.sched_day_of_month = v;
-                    }
-                    if let Some(v) = month {
-                        validate_schedule_value(&v, "--month")?;
-                        config.sched_month = v;
-                    }
-                    if let Some(v) = day_of_week {
-                        validate_schedule_value(&v, "--day-of-week")?;
-                        config.sched_day_of_week = v;
-                    }
-                    let mut scheduler = Scheduler::new(&config, &insights, &mut logger);
-                    scheduler.enable()?
+                    _ => unreachable!(),
                 }
-                ScheduleAction::Disable => {
-                    let mut scheduler = Scheduler::new(&config, &insights, &mut logger);
-                    scheduler.disable()?
+                return Ok(ExitCode::SUCCESS);
+            }
+            _ => {}
+        }
+    }
+
+    // Handle --list-plugins
+    if args.list_plugins {
+        print_plugin_list(&config, &insights, &rt, &plugin_registry);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Handle --enable-plugin / --disable-plugin
+    apply_plugin_overrides(&args, &plugin_registry, &mut config)?;
+
+    // Handle --only
+    if let Some(ref only_plugin) = args.only {
+        if plugin_registry.get_plugin(only_plugin).is_some() {
+            config.only_plugin = Some(only_plugin.clone());
+        } else {
+            anyhow::bail!(
+                "Unknown plugin: {} (valid: {})",
+                only_plugin,
+                plugin_registry
+                    .get_all_metadata()
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+
+    // Build actions
+    if active_plugins.is_empty()
+        && !args.save
+        && !args.update
+        && !args.restore
+        && !args.list
+        && !args.outdated
+        && !args.brew_update
+        && !args.brew_no_update
+        && !args.brew_save
+        && !args.brew_no_save
+        && !args.cargo_update
+        && !args.cargo_save
+        && !args.npm_update
+        && !args.npm_save
+        && !args.pip_update
+        && !args.pip_save
+        && !args.uv_update
+        && !args.uv_save
+        && !args.nvim_update
+        && !args.nvim_save
+        && !args.os_update
+        && !args.gem_update
+        && !args.go_update
+        && !args.yarn_update
+        && !args.deno_update
+        && !args.docker_update
+        && !args.flatpak_update
+        && !args.snap_update
+        && !args.rustup_update
+        && !args.vscode_update
+        && !args.ruby_update
+    {
+        // No plugins named and no action flags: populate defaults from config
+        if let Some(ref only_plugin) = config.only_plugin {
+            actions.push(only_plugin.clone());
+        } else {
+            populate_default_actions(&config, &insights, &mut actions);
+        }
+    } else {
+        // If no plugins named but global action flags are set,
+        // activate all known plugins so the global flags apply.
+        if active_plugins.is_empty() {
+            for plugin in &known_plugins {
+                active_plugins.insert(plugin.to_string());
+            }
+        }
+
+        // Build actions for each active plugin from scoped/global flags
+        for plugin in &active_plugins {
+            let mut plugin_actions: Vec<String> = Vec::new();
+
+            // Global action flags apply to all active plugins (only if supported)
+            if args.save && plugin_supports_action(plugin, "save") {
+                plugin_actions.push(format!("{}-save", plugin));
+            }
+            if args.update && plugin_supports_action(plugin, "update") {
+                plugin_actions.push(format!("{}-update", plugin));
+            }
+            if args.restore && plugin_supports_action(plugin, "restore") {
+                plugin_actions.push(format!("{}-restore", plugin));
+            }
+            if args.list && plugin_supports_action(plugin, "list") {
+                plugin_actions.push(format!("{}-list", plugin));
+            }
+            if args.outdated && plugin_supports_action(plugin, "outdated") {
+                plugin_actions.push(format!("{}-outdated", plugin));
+            }
+
+            // Per-plugin scoped flags
+            match plugin.as_str() {
+                "brew" => {
+                    if args.brew_update {
+                        plugin_actions.push("brew".to_string()); // brew update = "brew"
+                    }
+                    if args.brew_no_update {
+                        plugin_actions.retain(|a| a != "brew");
+                    }
+                    if args.brew_save {
+                        plugin_actions.push("brew-save".to_string());
+                    }
+                    if args.brew_no_save {
+                        plugin_actions.retain(|a| a != "brew-save");
+                    }
+                    if args.brew_restore {
+                        plugin_actions.push("brew-restore".to_string());
+                    }
+                    if args.brew_no_restore {
+                        plugin_actions.retain(|a| a != "brew-restore");
+                    }
+                    if args.brew_list {
+                        plugin_actions.push("brew-list".to_string());
+                    }
+                    if args.brew_no_list {
+                        plugin_actions.retain(|a| a != "brew-list");
+                    }
+                    if args.brew_outdated {
+                        plugin_actions.push("brew-outdated".to_string());
+                    }
+                    if args.brew_no_outdated {
+                        plugin_actions.retain(|a| a != "brew-outdated");
+                    }
+                    if args.brew_upgrade_pinned {
+                        plugin_actions.push("brew-upgrade-pinned".to_string());
+                    }
+                    if args.brew_no_upgrade_pinned {
+                        plugin_actions.retain(|a| a != "brew-upgrade-pinned");
+                    }
+                    if let Some(formula) = &args.brew_info {
+                        plugin_actions.push(format!("brew-info:{}", formula));
+                    }
+                    if let Some(query) = &args.brew_search {
+                        plugin_actions.push(format!("brew-search:{}", query));
+                    }
                 }
-                ScheduleAction::Check => {
-                    let mut scheduler = Scheduler::new(&config, &insights, &mut logger);
-                    scheduler.check()?
+                "cargo" => {
+                    if args.cargo_update {
+                        plugin_actions.push("cargo".to_string());
+                    }
+                    if args.cargo_no_update {
+                        plugin_actions.retain(|a| a != "cargo");
+                    }
+                    if args.cargo_save {
+                        plugin_actions.push("cargo-save".to_string());
+                    }
+                    if args.cargo_no_save {
+                        plugin_actions.retain(|a| a != "cargo-save");
+                    }
+                    if args.cargo_restore {
+                        plugin_actions.push("cargo-restore".to_string());
+                    }
+                    if args.cargo_no_restore {
+                        plugin_actions.retain(|a| a != "cargo-restore");
+                    }
+                    if args.cargo_list {
+                        plugin_actions.push("cargo-list".to_string());
+                    }
+                    if args.cargo_no_list {
+                        plugin_actions.retain(|a| a != "cargo-list");
+                    }
+                    if args.cargo_outdated {
+                        plugin_actions.push("cargo-outdated".to_string());
+                    }
+                    if args.cargo_no_outdated {
+                        plugin_actions.retain(|a| a != "cargo-outdated");
+                    }
                 }
+                "deno" => {
+                    if args.deno_update {
+                        plugin_actions.push("deno".to_string());
+                    }
+                    if args.deno_no_update {
+                        plugin_actions.retain(|a| a != "deno");
+                    }
+                }
+                "docker" => {
+                    if args.docker_update {
+                        plugin_actions.push("docker".to_string());
+                    }
+                    if args.docker_no_update {
+                        plugin_actions.retain(|a| a != "docker");
+                    }
+                }
+                "flatpak" => {
+                    if args.flatpak_update {
+                        plugin_actions.push("flatpak".to_string());
+                    }
+                    if args.flatpak_no_update {
+                        plugin_actions.retain(|a| a != "flatpak");
+                    }
+                }
+                "gem" => {
+                    if args.gem_update {
+                        plugin_actions.push("gem".to_string());
+                    }
+                    if args.gem_no_update {
+                        plugin_actions.retain(|a| a != "gem");
+                    }
+                    if args.gem_save {
+                        plugin_actions.push("gem-save".to_string());
+                    }
+                    if args.gem_no_save {
+                        plugin_actions.retain(|a| a != "gem-save");
+                    }
+                    if args.gem_restore {
+                        plugin_actions.push("gem-restore".to_string());
+                    }
+                    if args.gem_no_restore {
+                        plugin_actions.retain(|a| a != "gem-restore");
+                    }
+                }
+                "go" => {
+                    if args.go_update {
+                        plugin_actions.push("go".to_string());
+                    }
+                    if args.go_no_update {
+                        plugin_actions.retain(|a| a != "go");
+                    }
+                    if args.go_save {
+                        plugin_actions.push("go-save".to_string());
+                    }
+                    if args.go_no_save {
+                        plugin_actions.retain(|a| a != "go-save");
+                    }
+                    if args.go_restore {
+                        plugin_actions.push("go-restore".to_string());
+                    }
+                    if args.go_no_restore {
+                        plugin_actions.retain(|a| a != "go-restore");
+                    }
+                }
+                "npm" => {
+                    if args.npm_update {
+                        plugin_actions.push("npm".to_string());
+                    }
+                    if args.npm_no_update {
+                        plugin_actions.retain(|a| a != "npm");
+                    }
+                    if args.npm_save {
+                        plugin_actions.push("npm-save".to_string());
+                    }
+                    if args.npm_no_save {
+                        plugin_actions.retain(|a| a != "npm-save");
+                    }
+                    if args.npm_restore {
+                        plugin_actions.push("npm-restore".to_string());
+                    }
+                    if args.npm_no_restore {
+                        plugin_actions.retain(|a| a != "npm-restore");
+                    }
+                }
+                "nvim" => {
+                    if args.nvim_update {
+                        plugin_actions.push("nvim".to_string());
+                    }
+                    if args.nvim_no_update {
+                        plugin_actions.retain(|a| a != "nvim");
+                    }
+                    if args.nvim_save {
+                        plugin_actions.push("nvim-save".to_string());
+                    }
+                    if args.nvim_no_save {
+                        plugin_actions.retain(|a| a != "nvim-save");
+                    }
+                    if args.nvim_restore {
+                        plugin_actions.push("nvim-restore".to_string());
+                    }
+                    if args.nvim_no_restore {
+                        plugin_actions.retain(|a| a != "nvim-restore");
+                    }
+                    if args.nvim_list {
+                        plugin_actions.push("nvim-list".to_string());
+                    }
+                    if args.nvim_no_list {
+                        plugin_actions.retain(|a| a != "nvim-list");
+                    }
+                    if args.nvim_clean {
+                        plugin_actions.push("nvim-clean".to_string());
+                    }
+                    if args.nvim_no_clean {
+                        plugin_actions.retain(|a| a != "nvim-clean");
+                    }
+                    if args.nvim_health {
+                        plugin_actions.push("nvim-health".to_string());
+                    }
+                    if args.nvim_no_health {
+                        plugin_actions.retain(|a| a != "nvim-health");
+                    }
+                }
+                "os" => {
+                    if args.os_update {
+                        plugin_actions.push("os".to_string());
+                    }
+                    if args.os_no_update {
+                        plugin_actions.retain(|a| a != "os");
+                    }
+                }
+                "pip" => {
+                    if args.pip_update {
+                        plugin_actions.push("pip".to_string());
+                    }
+                    if args.pip_no_update {
+                        plugin_actions.retain(|a| a != "pip");
+                    }
+                    if args.pip_save {
+                        plugin_actions.push("pip-save".to_string());
+                    }
+                    if args.pip_no_save {
+                        plugin_actions.retain(|a| a != "pip-save");
+                    }
+                    if args.pip_restore {
+                        plugin_actions.push("pip-restore".to_string());
+                    }
+                    if args.pip_no_restore {
+                        plugin_actions.retain(|a| a != "pip-restore");
+                    }
+                }
+                "rustup" => {
+                    if args.rustup_update {
+                        plugin_actions.push("rustup".to_string());
+                    }
+                    if args.rustup_no_update {
+                        plugin_actions.retain(|a| a != "rustup");
+                    }
+                }
+                "snap" => {
+                    if args.snap_update {
+                        plugin_actions.push("snap".to_string());
+                    }
+                    if args.snap_no_update {
+                        plugin_actions.retain(|a| a != "snap");
+                    }
+                }
+                "uv" => {
+                    if args.uv_update {
+                        plugin_actions.push("uv".to_string());
+                    }
+                    if args.uv_no_update {
+                        plugin_actions.retain(|a| a != "uv");
+                    }
+                    if args.uv_save {
+                        plugin_actions.push("uv-save".to_string());
+                    }
+                    if args.uv_no_save {
+                        plugin_actions.retain(|a| a != "uv-save");
+                    }
+                    if args.uv_restore {
+                        plugin_actions.push("uv-restore".to_string());
+                    }
+                    if args.uv_no_restore {
+                        plugin_actions.retain(|a| a != "uv-restore");
+                    }
+                    if args.uv_list {
+                        plugin_actions.push("uv-list".to_string());
+                    }
+                    if args.uv_no_list {
+                        plugin_actions.retain(|a| a != "uv-list");
+                    }
+                    if args.uvx {
+                        plugin_actions.push("uvx".to_string());
+                    }
+                    if args.uv_no_uvx {
+                        plugin_actions.retain(|a| a != "uvx");
+                    }
+                }
+                "vscode" => {
+                    if args.vscode_update {
+                        plugin_actions.push("vscode".to_string());
+                    }
+                    if args.vscode_no_update {
+                        plugin_actions.retain(|a| a != "vscode");
+                    }
+                }
+                "yarn" => {
+                    if args.yarn_update {
+                        plugin_actions.push("yarn".to_string());
+                    }
+                    if args.yarn_no_update {
+                        plugin_actions.retain(|a| a != "yarn");
+                    }
+                    if args.yarn_save {
+                        plugin_actions.push("yarn-save".to_string());
+                    }
+                    if args.yarn_no_save {
+                        plugin_actions.retain(|a| a != "yarn-save");
+                    }
+                    if args.yarn_restore {
+                        plugin_actions.push("yarn-restore".to_string());
+                    }
+                    if args.yarn_no_restore {
+                        plugin_actions.retain(|a| a != "yarn-restore");
+                    }
+                }
+                "ruby" => {
+                    if args.ruby_update {
+                        plugin_actions.push("ruby".to_string());
+                    }
+                    if args.ruby_no_update {
+                        plugin_actions.retain(|a| a != "ruby");
+                    }
+                    if args.ruby_save {
+                        plugin_actions.push("ruby-save".to_string());
+                    }
+                    if args.ruby_no_save {
+                        plugin_actions.retain(|a| a != "ruby-save");
+                    }
+                    if args.ruby_restore {
+                        plugin_actions.push("ruby-restore".to_string());
+                    }
+                    if args.ruby_no_restore {
+                        plugin_actions.retain(|a| a != "ruby-restore");
+                    }
+                }
+                _ => {}
             }
-            return Ok(ExitCode::SUCCESS);
-        }
 
-        // Config subcommand
-        Some(Commands::Config { action }) => {
-            match action {
-                ConfigAction::Init => Config::config_init(config_path.as_ref())?,
-                ConfigAction::Compare => Config::config_compare(config_path.as_ref())?,
-                ConfigAction::Merge => Config::config_merge(config_path.as_ref())?,
+            // If no actions specified for this plugin, use default (update)
+            if plugin_actions.is_empty() {
+                plugin_actions.push(plugin.clone());
             }
-            return Ok(ExitCode::SUCCESS);
+
+            // Dedupe within this plugin
+            plugin_actions.sort();
+            plugin_actions.dedup();
+            actions.extend(plugin_actions);
         }
 
-        // Self-install subcommands
-        Some(Commands::Install) => {
-            let installer = SelfInstaller::new(&config, &insights);
-            installer.install()?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Some(Commands::Update) => {
-            let installer = SelfInstaller::new(&config, &insights);
-            installer.update()?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Some(Commands::Remove) => {
-            let installer = SelfInstaller::new(&config, &insights);
-            installer.remove()?;
-            return Ok(ExitCode::SUCCESS);
-        }
-
-        // Install completions
-        Some(Commands::InstallCompletions { shells }) => {
-            if shells.is_empty() {
-                install_completions(&config, &["bash", "zsh"])?;
-            } else {
-                install_completions(
-                    &config,
-                    &shells.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-                )?;
-            }
-            return Ok(ExitCode::SUCCESS);
-        }
-
-        // Trim logfile
-        Some(Commands::TrimLogfile) => {
-            trim_logfile(&config, &mut logger)?;
-            return Ok(ExitCode::SUCCESS);
-        }
+        // Dedupe globally
+        actions.sort();
+        actions.dedup();
     }
 
     // -- Execute plugin actions --
@@ -1171,47 +1721,6 @@ fn main() -> Result<ExitCode> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn map_plugin_action(plugin: &str, action: &str) -> Result<String> {
-    match action {
-        "update" => Ok(plugin.to_string()),
-        "save" => Ok(format!("{}-save", plugin)),
-        "restore" => Ok(format!("{}-restore", plugin)),
-        "list" => Ok(format!("{}-list", plugin)),
-        "outdated" => Ok(format!("{}-outdated", plugin)),
-        "upgrade-pinned" => Ok(format!("{}-upgrade-pinned", plugin)),
-        "clean" => Ok(format!("{}-clean", plugin)),
-        "health" => Ok(format!("{}-health", plugin)),
-        "uvx" => Ok("uvx".to_string()),
-        other => {
-            // Check if it's a valid action for this plugin
-            let registry = create_plugin_registry();
-            let full_name = format!("{}-{}", plugin, other);
-            if registry.get_action_by_name(&full_name).is_some() {
-                Ok(full_name)
-            } else if registry.get_action_by_name(other).is_some() {
-                Ok(other.to_string())
-            } else {
-                anyhow::bail!(
-                    "Unknown action '{}' for plugin '{}'. Valid actions: update, save, restore, list, outdated",
-                    other,
-                    plugin
-                );
-            }
-        }
-    }
-}
-
-fn apply_save_file(file: &Option<String>, target: &mut PathBuf) -> Result<()> {
-    if let Some(f) = file {
-        let p = PathBuf::from(f);
-        if has_path_traversal(&p) {
-            anyhow::bail!("--save-file path contains '..' traversal: {}", f);
-        }
-        *target = p;
-    }
-    Ok(())
-}
 
 fn apply_plugin_overrides(
     args: &Args,

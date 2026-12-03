@@ -301,7 +301,7 @@ jobs:
       - name: Test dry-run for backup commands
         run: |
           echo "Testing dry-run for backup commands..."
-          ./target/release/updatehauler --dry-run brew save && ./target/release/updatehauler --dry-run cargo save
+          ./target/release/updatehauler --dry-run brew --brew-save && ./target/release/updatehauler --dry-run cargo --cargo-save
 
           # Should not crash even if tools aren't installed
           if [ $? -ne 0 ]; then
@@ -312,7 +312,7 @@ jobs:
       - name: Test dry-run with custom schedule
         run: |
           echo "Testing dry-run with custom schedule..."
-          ./target/release/updatehauler --dry-run schedule enable --hour 3 --minute 30
+          ./target/release/updatehauler --dry-run schedule enable --sched-hour 3 --sched-minute 30
 
           # Check for platform-specific schedule output
           SCHEDULE_OUTPUT=$(./target/release/updatehauler --dry-run schedule check 2>&1)
